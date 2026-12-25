@@ -91,6 +91,7 @@ class MainActivity : Activity() {
         else text("✓ Akku-Optimierung ist aus", 15f)
         if (has(Manifest.permission.RECORD_AUDIO) && Settings.canDrawOverlays(this)) text("✓ Ton ist möglich", 15f)
         else button("Ton erlauben (Mikrofon und Hinweis)") { allowSound() }
+        text("Version ${packageManager.getPackageInfo(packageName, 0).versionName}", 14f, DIM)
     }
 
     private fun text(s: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {

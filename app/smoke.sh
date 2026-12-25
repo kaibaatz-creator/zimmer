@@ -61,6 +61,14 @@ wait $VT || FAIL=1
 kill $WEB
 adb shell "ls $DIR" | grep -q "\.mp4" && bad "ohne Aufnahmezeit gespeichert" || ok "ohne Aufnahmezeit wird nichts gespeichert"
 
+echo "--- 5: Handy entsperrt, App offen, Ton gewünscht"
+PLAN='[{&quot;days&quot;:127,&quot;from&quot;:0,&quot;to&quot;:1440,&quot;sound&quot;:SOUND,&quot;always&quot;:true}]'
+start true; sleep 6
+adb shell dumpsys activity activities | grep ResumedActivity | grep -q HintActivity && ok "Hinweis öffnet sich auch bei offener App" || bad "Hinweis öffnet sich nicht bei offener App"
+echo "--- 6: Handy wird in anderer App benutzt, dann Benachrichtigung"
+start true; adb shell input keyevent KEYCODE_HOME; sleep 8
+adb shell dumpsys notification | grep -q "Ton einschalten" && ok "Benachrichtigung zum Einschalten ist da" || bad "Benachrichtigung zum Einschalten fehlt"
+
 for f in ohne-ton mit-ton; do
   [ -f test-out/$f.mp4 ] || continue
   I=$(ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of csv=p=0 test-out/$f.mp4 | tr '\n' ' ')

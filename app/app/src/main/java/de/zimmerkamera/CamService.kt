@@ -52,6 +52,12 @@ class CamService : Service() {
     private var lastLaunch = 0L
     @Volatile private var lastMotion = 0L
     private var lastNote = ""
+    private var launches = 0
+    private var askSince = 0L
+    private var asked = false
+    private var lastProblem = ""
+    @Volatile private var micError = ""
+    @Volatile private var lastSound = 0L         // zuletzt etwas anderes als völlige Stille vom Mikrofon
 
     private class Peer(val pc: PeerConnection, val s: String) {
         var listen = false
@@ -111,7 +117,13 @@ class CamService : Service() {
         egl = EglBase.create()
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(applicationContext).createInitializationOptions())
         adm = JavaAudioDeviceModule.builder(applicationContext).setAudioSource(MediaRecorder.AudioSource.MIC)
-            .setUseHardwareAcousticEchoCanceler(false).setUseHardwareNoiseSuppressor(false).createAudioDeviceModule()
+            .setUseHardwareAcousticEchoCanceler(false).setUseHardwareNoiseSuppressor(false)
+            .setSamplesReadyCallback { a -> if (a.data.any { it.toInt() != 0 }) lastSound = System.currentTimeMillis() }
+            .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                override fun onWebRtcAudioRecordInitError(e: String?) { micError = e ?: "Start" }
+                override fun onWebRtcAudioRecordStartError(c: JavaAudioDeviceModule.AudioRecordStartErrorCode?, e: String?) { micError = e ?: "Start" }
+                override fun onWebRtcAudioRecordError(e: String?) { micError = e ?: "Aufnahme" }
+            }).createAudioDeviceModule()
         adm.setMicrophoneMute(true)
         factory = PeerConnectionFactory.builder().setAudioDeviceModule(adm)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
@@ -160,9 +172,12 @@ class CamService : Service() {
         if (camera.isOpen && now - camera.lastFrame < 2000 && error.startsWith("Kamera")) { error = ""; tellState() }
 
         val want = allowed(Manifest.permission.RECORD_AUDIO) && (sound || peers.values.any { it.listen })
-        if (want != micWanted) { micWanted = want; lastLaunch = 0; HintActivity.refresh() }
+        if (want != micWanted) { micWanted = want; lastLaunch = 0; launches = 0; askSince = now; HintActivity.refresh() }
         if ((want && !HintActivity.micHint) || (prefs.idle > 0 && !HintActivity.shown)) showHint(now)
         gate()
+        askByNotification(want && !HintActivity.micHint && now - askSince > 3000)
+        val problem = soundProblem(now)
+        if (problem != lastProblem) { lastProblem = problem; tellState() }
 
         val on = active.isNotEmpty() && camera.isOpen && (active.any { it.always } || now - lastMotion < 20000)
         recorder.update(on, sound && micWanted && HintActivity.micHint, QUALITY.getValue(prefs.quality).rate, prefs.clipSec * 1000L)
@@ -175,11 +190,45 @@ class CamService : Service() {
         val unused = !getSystemService(PowerManager::class.java).isInteractive || getSystemService(KeyguardManager::class.java).isKeyguardLocked
         if (!unused && !MainActivity.visible) return
         if (!micWanted && !unused) return
-        lastLaunch = now
-        startActivity(Intent(this, HintActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        lastLaunch = now; launches++
+        try { openHint() } catch (e: Exception) { Log.w("ZK", "Hinweis öffnen", e) }
     }
 
-    fun hintChanged() { if (!gone) { gate(); status() } }
+    private fun hintIntent() = Intent(this, HintActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+    private fun openHint() = startActivity(hintIntent())
+
+    /** Zweiter Weg zum Hinweis: Benachrichtigung, die ihn im Sperrzustand selbst öffnet oder die man antippt. */
+    private fun askByNotification(show: Boolean) {
+        if (show == asked) return
+        asked = show
+        val nm = getSystemService(NotificationManager::class.java)
+        if (!show) { nm.cancel(2); return }
+        nm.createNotificationChannel(NotificationChannel("ton", "Ton einschalten", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null) })
+        val open = PendingIntent.getActivity(this, 2, hintIntent(), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        nm.notify(2, Notification.Builder(this, "ton").setSmallIcon(R.drawable.ic_note).setContentTitle("Ton einschalten")
+            .setContentText("Antippen, damit der Ton-Hinweis erscheint und das Mikrofon startet.").setCategory(Notification.CATEGORY_CALL)
+            .setContentIntent(open).setFullScreenIntent(open, true).build())
+    }
+
+    private fun soundProblem(now: Long): String {
+        if (!micWanted) return ""
+        if (!HintActivity.micHint) return when {
+            now - askSince < 4000 -> "Ton startet gleich …"
+            launches == 0 -> "Das Kamera-Handy wird gerade benutzt. Tippe dort auf die Benachrichtigung „Ton einschalten“ oder sperre es."
+            else -> "Der Ton-Hinweis öffnet sich nicht. Tippe am Kamera-Handy auf die Benachrichtigung „Ton einschalten“."
+        }
+        if (peers.values.none { it.listen }) return ""
+        if (micError.isNotEmpty()) return "Mikrofon-Fehler: $micError"
+        return if (now - maxOf(lastSound, hintSince) > 5000) "Das Mikrofon liefert nur Stille. Benutzt eine andere App das Mikrofon?" else ""
+    }
+
+
+    private var hintSince = 0L
+    fun hintChanged() {
+        if (gone) return
+        if (HintActivity.micHint) { hintSince = System.currentTimeMillis(); micError = "" } else askSince = System.currentTimeMillis()
+        gate(); tellState()
+    }
 
     private fun gate() {
         val open = micWanted && HintActivity.micHint
@@ -217,6 +266,7 @@ class CamService : Service() {
         a += if (recorder.recording) "Nimmt auf" else if (n > 0) "Kamera an" else "Bereit"
         if (n > 0) a += "$n Zuschauer"
         if (micWanted) a += if (HintActivity.micHint) "🎤 Ton an" else "Ton wartet auf den Hinweis"
+        if (lastProblem.isNotEmpty()) a += lastProblem
         if (signal?.online != true) a += "keine Verbindung zum Internet"
         if (error.isNotEmpty()) a += error
         return a.joinToString(", ")
@@ -371,7 +421,7 @@ class CamService : Service() {
         val cam = currentCam()
         val cams = JSONArray(camera.list.map { JSONObject().put("id", it.id).put("name", it.name) })
         for (p in peers.values) {
-            val hint = if (p.listen && !HintActivity.micHint) "Ton startet, sobald der Hinweis auf dem Kamera-Handy zu sehen ist." else ""
+            val hint = if (p.listen) soundProblem(System.currentTimeMillis()) else ""
             tell(p, JSONObject().put("t", "state").put("cams", cams).put("camId", cam.id).put("quality", prefs.quality)
                 .put("torch", torch).put("torchOk", camera.hasTorch(cam.id)).put("motion", motionOn)
                 .put("micOk", allowed(Manifest.permission.RECORD_AUDIO) && Settings.canDrawOverlays(this)).put("listen", p.listen)
@@ -382,7 +432,7 @@ class CamService : Service() {
 
     private fun command(p: Peer, m: JSONObject) {
         when (m.getString("t")) {
-            "listen" -> { p.listen = m.getBoolean("on"); control(); main.postDelayed({ tellState() }, 3000) }
+            "listen" -> { p.listen = m.getBoolean("on"); control() }
             "motion" -> motionOn = m.getBoolean("on")
             "torch" -> { torch = m.getBoolean("on") && camera.hasTorch(currentCam().id); quietUntil = System.currentTimeMillis() + 2500; camera.setTorch(torch) }
             "camera" -> { val id = m.getString("id"); if (camera.list.any { it.id == id }) { prefs.camera = id; settingsChanged() } }
@@ -405,6 +455,7 @@ class CamService : Service() {
             videoTrack.dispose(); videoSource.dispose(); audioTrack.dispose(); audioSource.dispose()
             factory.dispose(); adm.release()
             wake.release()
+            getSystemService(NotificationManager::class.java).cancel(2)
         }
         super.onDestroy()
     }
