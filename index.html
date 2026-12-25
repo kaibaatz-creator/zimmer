@@ -36,7 +36,7 @@
   .status { margin: 12px 0; font-weight: 600; }
   .error { color: #ff9d8f; }
   #audioBanner { position: fixed; z-index: 100; top: 0; left: 0; right: 0; padding: 14px; text-align: center; font-weight: 700; background: var(--warn); color: #2b1a00; }
-  #dark { position: fixed; inset: 0; z-index: 50; background: #000; color: #666; }
+  #dark { position: fixed; inset: 0; z-index: 50; background: #000; color: #666; cursor: none; }
   #dark span { position: absolute; left: 10%; top: 40%; }
   ul { margin: 0; padding-left: 20px; }
 </style>
@@ -110,7 +110,7 @@
     </div>
   </section>
 </main>
-<div id="dark" hidden><span>Kamera läuft. Zum Aufwecken tippen.</span></div>
+<div id="dark" hidden><span>Wird gleich ganz schwarz. Zum Aufwecken tippen.</span></div>
 
 <script>
 'use strict';
@@ -470,12 +470,21 @@ $('share').onclick = async () => {
     else { await navigator.clipboard.writeText(url); $('share').textContent = 'Link kopiert'; setTimeout(() => { $('share').textContent = 'Link teilen'; }, 2000); }
   } catch {}
 };
-$('darken').onclick = () => { $('dark').hidden = false; };
-$('dark').onclick = () => { $('dark').hidden = true; };
-setInterval(() => {                             // Text wandert, damit sich nichts ins Display einbrennt
-  const s = $('dark').firstElementChild;
-  s.style.left = 5 + Math.random() * 25 + '%'; s.style.top = 15 + Math.random() * 70 + '%';
-}, 30000);
+// Ganz schwarzes Vollbild. Der Hinweistext verschwindet nach 4 Sekunden,
+// der Balken "Ton wird übertragen" bleibt beim Mithören immer sichtbar.
+let darkTimer;
+function setDark(on) {
+  clearTimeout(darkTimer);
+  $('dark').hidden = !on;
+  $('dark').firstElementChild.hidden = false;
+  if (on) {
+    darkTimer = setTimeout(() => { $('dark').firstElementChild.hidden = true; }, 4000);
+    if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+  } else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+$('darken').onclick = () => setDark(true);
+$('dark').onclick = () => setDark(false);
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && !$('dark').hidden) setDark(false); });
 
 // ---------- Zuschauer ----------
 const view = { link: null, listen: false, state: {}, attempts: 0 };
