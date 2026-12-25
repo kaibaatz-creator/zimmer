@@ -3,6 +3,8 @@
 PKG=de.zimmerkamera; DIR=/sdcard/Android/data/$PKG/files/Movies; mkdir -p test-out; FAIL=0
 ok() { echo "OK: $1"; echo "$1" >> ok.txt; }
 # Android 10: läuft das Mikrofon noch, ist die Dauer so lang wie die Zeit seit dem Start
+# Hinweis zählt nur, wenn er vorne liegt und der Bildschirm an ist
+hint() { adb shell dumpsys activity activities | grep ResumedActivity | grep -q HintActivity && adb shell dumpsys power | grep -q "mWakefulness=Awake"; }
 micrunning() { MIC=$(adb shell cmd appops get $PKG RECORD_AUDIO | tr -d '\r\n'); node app/mic.js "$MIC"; }
 bad() { echo "::error::FEHLER: $1"; FAIL=1; }
 PLAN='[{&quot;days&quot;:127,&quot;from&quot;:0,&quot;to&quot;:1440,&quot;sound&quot;:SOUND,&quot;always&quot;:true}]'
@@ -31,11 +33,18 @@ N=$(adb shell "ls $DIR" | grep -c "[0-9]\.mp4"); [ "$N" -ge 1 ] && ok "$N Videos
 adb shell "ls $DIR" | grep -q _Ton && bad "Ton ohne Auftrag aufgenommen" || ok "kein Ton ohne Auftrag"
 F=$(adb shell "ls $DIR" | tr -d '\r' | grep "\.mp4" | tail -1); [ -n "$F" ] && adb pull "$DIR/$F" test-out/ohne-ton.mp4 > /dev/null
 
-echo "--- 2: mit Ton, aber Hinweis nicht erlaubt"
-adb shell appops set $PKG SYSTEM_ALERT_WINDOW deny
-start true; adb shell input keyevent KEYCODE_SLEEP; sleep 26
-micrunning && bad "Mikrofon läuft ohne Hinweis" || ok "Mikrofon ist ohne Hinweis aus ($MIC)"
-adb shell "ls $DIR" | grep -q _Ton && bad "Ton ohne sichtbaren Hinweis" || ok "ohne Hinweis kein Ton"
+echo "--- 2a: mit Ton, aber Hinweis auf beiden Wegen gesperrt"
+adb shell appops set $PKG SYSTEM_ALERT_WINDOW deny; adb shell appops set $PKG POST_NOTIFICATION deny
+start true; adb shell input keyevent KEYCODE_SLEEP; sleep 3; adb shell "rm -f $DIR/*.mp4"; sleep 26
+hint && bad "Hinweis trotz Sperre sichtbar, Prüfung sagt nichts aus" || ok "Hinweis ist gesperrt"
+micrunning && bad "Mikrofon läuft ohne Hinweis ($MIC)" || ok "Mikrofon ist ohne Hinweis aus ($MIC)"
+sleep 14; adb shell "ls $DIR" | grep -q _Ton && bad "Ton ohne sichtbaren Hinweis" || ok "ohne Hinweis kein Ton"
+
+echo "--- 2b: nur der zweite Weg über die Benachrichtigung"
+adb shell appops set $PKG POST_NOTIFICATION allow
+start true; adb shell input keyevent KEYCODE_SLEEP; sleep 20
+if hint; then micrunning && ok "Hinweis über die Benachrichtigung, Mikrofon läuft" || bad "Hinweis da, aber Mikrofon aus ($MIC)"
+else micrunning && bad "Mikrofon läuft ohne Hinweis ($MIC)" || bad "Benachrichtigung öffnet den Hinweis nicht"; fi
 
 echo "--- 3: mit Ton und Hinweis"
 adb shell appops set $PKG SYSTEM_ALERT_WINDOW allow
