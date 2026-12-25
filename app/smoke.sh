@@ -2,7 +2,8 @@
 # Testet die App auf einem simulierten Handy: Aufnahme bei ausgeschaltetem Bildschirm, Ton nur mit Hinweis.
 PKG=de.zimmerkamera; DIR=/sdcard/Android/data/$PKG/files/Movies; mkdir -p test-out; FAIL=0
 ok() { echo "OK: $1"; echo "$1" >> ok.txt; }
-micrunning() { adb shell cmd appops get $PKG RECORD_AUDIO | grep -q running; }
+# Android 10: läuft das Mikrofon noch, ist die Dauer so lang wie die Zeit seit dem Start
+micrunning() { MIC=$(adb shell cmd appops get $PKG RECORD_AUDIO | tr -d '\r\n'); node app/mic.js "$MIC"; }
 bad() { echo "::error::FEHLER: $1"; FAIL=1; }
 PLAN='[{&quot;days&quot;:127,&quot;from&quot;:0,&quot;to&quot;:1440,&quot;sound&quot;:SOUND,&quot;always&quot;:true}]'
 start() { # $1 = mit Ton
@@ -33,7 +34,7 @@ F=$(adb shell "ls $DIR" | tr -d '\r' | grep "\.mp4" | tail -1); [ -n "$F" ] && a
 echo "--- 2: mit Ton, aber Hinweis nicht erlaubt"
 adb shell appops set $PKG SYSTEM_ALERT_WINDOW deny
 start true; adb shell input keyevent KEYCODE_SLEEP; sleep 26
-micrunning && bad "Mikrofon läuft ohne Hinweis" || ok "Mikrofon ist ohne Hinweis aus"
+micrunning && bad "Mikrofon läuft ohne Hinweis" || ok "Mikrofon ist ohne Hinweis aus ($MIC)"
 adb shell "ls $DIR" | grep -q _Ton && bad "Ton ohne sichtbaren Hinweis" || ok "ohne Hinweis kein Ton"
 
 echo "--- 3: mit Ton und Hinweis"
@@ -49,11 +50,11 @@ PLAN='[]'; start false; adb shell input keyevent KEYCODE_SLEEP
 python3 -m http.server 8123 > /dev/null 2>&1 & WEB=$!
 node app/viewer-test.js & VT=$!
 for i in $(seq 1 120); do [ -f test-out/stumm-pruefen ] && break; kill -0 $VT 2>/dev/null || break; sleep 1; done
-if [ -f test-out/stumm-pruefen ]; then rm test-out/stumm-pruefen; sleep 1; micrunning && bad "Mikrofon läuft beim Zuschauen ohne Ton" || ok "Mikrofon ist beim Zuschauen ohne Ton aus"; fi
+if [ -f test-out/stumm-pruefen ]; then rm test-out/stumm-pruefen; sleep 1; micrunning && bad "Mikrofon läuft beim Zuschauen ohne Ton" || ok "Mikrofon ist beim Zuschauen ohne Ton aus ($MIC)"; fi
 for i in $(seq 1 120); do [ -f test-out/hinweis-pruefen ] && break; kill -0 $VT 2>/dev/null || break; sleep 1; done
 if [ -f test-out/hinweis-pruefen ]; then
   adb shell dumpsys activity activities | grep ResumedActivity | grep -q HintActivity && ok "Hinweis beim Mithören sichtbar" || bad "Mithören ohne Hinweis"
-  micrunning && ok "Mikrofon läuft beim Mithören (Gegenprobe)" || bad "Gegenprobe Mikrofon: $(adb shell cmd appops get $PKG RECORD_AUDIO | tr -d '\r\n')"
+  micrunning && ok "Mikrofon läuft beim Mithören, Gegenprobe ($MIC)" || bad "Gegenprobe Mikrofon: $MIC"
   rm test-out/hinweis-pruefen
 fi
 wait $VT || FAIL=1
