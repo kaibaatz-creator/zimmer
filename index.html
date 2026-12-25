@@ -25,6 +25,10 @@
   button:focus-visible, input:focus-visible { outline: 3px solid var(--acc); outline-offset: 2px; }
   .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
   input[type=text] { width: 100%; font: 1.15rem ui-monospace, monospace; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: #0c1013; color: var(--text); margin-bottom: 12px; text-transform: uppercase; }
+  select { width: 100%; font: inherit; min-height: 48px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #27323a; color: var(--text); }
+  select:disabled { opacity: .45; }
+  select:focus-visible { outline: 3px solid var(--acc); outline-offset: 2px; }
+  .grid label { display: block; }
   label.check { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 16px; }
   label.check input { width: 22px; height: 22px; margin-top: 2px; flex: none; }
   video { display: block; width: 100%; max-height: 62vh; background: #000; border-radius: 12px; object-fit: contain; }
@@ -63,6 +67,10 @@
     <video id="camVideo" muted playsinline autoplay></video>
     <p class="status" id="camStatus" role="status">Startet …</p>
     <div class="card">
+      <label for="camPick">Kamera</label>
+      <select id="camPick"></select>
+    </div>
+    <div class="card">
       <h2>Code für das andere Handy</h2>
       <div class="code" id="codeOut"></div>
       <div class="grid">
@@ -82,9 +90,14 @@
     <video id="viewVideo" muted playsinline autoplay></video>
     <p class="status" id="viewStatus" role="status">Verbinde …</p>
     <div class="grid">
+      <label>Kamera <select id="sCam" disabled></select></label>
+      <label>Bildqualität <select id="sQual" disabled>
+        <option value="high">Full HD</option><option value="mid">HD</option><option value="low">Datensparend</option>
+      </select></label>
+    </div>
+    <div class="grid">
       <button id="bAudio" aria-pressed="false" disabled>Ton an</button>
       <button id="bPhoto" disabled>Foto speichern</button>
-      <button id="bFlip" disabled>Kamera wechseln</button>
       <button id="bTorch" aria-pressed="false" disabled>Licht an</button>
       <button id="bMotion" aria-pressed="false" disabled>Bewegung melden</button>
       <button id="bLeave">Trennen</button>
@@ -107,6 +120,12 @@ const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:
 const SIGNAL = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];   // offene Vermittlungsserver
 const MOTION_SHARE = 0.03;     // Anteil veränderter Bildpunkte, ab dem Bewegung gilt
 const MOTION_PAUSE = 10000;    // höchstens eine Meldung pro 10 Sekunden
+
+const QUALITY = {
+  high: { w: 1920, h: 1080, fps: 24, rate: 6000000 },
+  mid:  { w: 1280, h: 720,  fps: 24, rate: 3000000 },
+  low:  { w: 640,  h: 360,  fps: 15, rate: 500000 }
+};
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -233,21 +252,60 @@ async function setRemote(link, sdp) {
 }
 
 // ---------- Kamera ----------
-const cam = { peers: new Map(), video: null, mic: null, micAllowed: false, facing: 'environment', torch: false, motion: true, log: [], online: false, jobs: Promise.resolve() };
+const cam = { peers: new Map(), video: null, mic: null, micAllowed: false, cams: [], camId: null, quality: 'high', torch: false, motion: true, log: [], online: false, jobs: Promise.resolve() };
 const job = fn => (cam.jobs = cam.jobs.then(fn).catch(e => console.warn('Befehl fehlgeschlagen:', e.name, e.message)));
 const MIC = { echoCancellation: false, noiseSuppression: false, autoGainControl: true };
 
 async function openVideo() {
-  if (cam.video) cam.video.stop();
+  if (cam.video) { cam.video.onended = null; cam.video.stop(); }
+  const q = QUALITY[cam.quality];
+  const which = cam.camId ? { deviceId: { exact: cam.camId } } : { facingMode: 'environment' };
   const s = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: cam.facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 20, max: 30 } } });
+    video: { ...which, width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: q.fps, max: 30 } } });
   cam.video = s.getVideoTracks()[0];
+  cam.camId = cam.video.getSettings().deviceId || cam.camId;
   cam.torch = false;
   cam.video.onended = () => { $('camStatus').textContent = 'Kamerabild unterbrochen. Bitte Seite neu laden.'; };
   $('camVideo').srcObject = new MediaStream([cam.video]);
   $('camVideo').play().catch(() => {});
   resetMotion();
-  for (const p of cam.peers.values()) await p.vSender.replaceTrack(cam.video);
+  for (const p of cam.peers.values()) { await p.vSender.replaceTrack(cam.video); await tune(p); }
+}
+async function tune(p) {                        // Datenrate festlegen, bei Engpass lieber weniger Bilder als Unschärfe
+  const x = p.vSender.getParameters();
+  if (!x.encodings || !x.encodings.length) return;
+  x.encodings[0].maxBitrate = QUALITY[cam.quality].rate;
+  x.degradationPreference = 'maintain-resolution';
+  try { await p.vSender.setParameters(x); } catch (e) { console.warn('Qualität nicht gesetzt:', e.name); }
+}
+async function listCams() {
+  const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId);
+  const count = {};
+  cam.cams = all.map((d, i) => {
+    const kind = /front|user|vorder/i.test(d.label) ? 'Frontkamera' : /back|rear|environment|rück/i.test(d.label) ? 'Rückkamera' : 'Kamera ' + (i + 1);
+    count[kind] = (count[kind] || 0) + 1;
+    return { id: d.deviceId, name: count[kind] > 1 ? kind + ' ' + count[kind] : kind };
+  });
+}
+async function changeVideo(camId, quality) {     // klappt es nicht, zurück zur vorherigen Einstellung
+  const old = [cam.camId, cam.quality];
+  [cam.camId, cam.quality] = [camId, quality];
+  cam.error = '';
+  try { await openVideo(); }
+  catch (e) {
+    console.warn('Kamera öffnen:', e.name, e.message);
+    [cam.camId, cam.quality] = old;
+    cam.error = 'Diese Kamera ließ sich nicht öffnen (' + e.name + ').';
+    await new Promise(r => setTimeout(r, 500));
+    await openVideo();
+  }
+  store.set('zk-camera', cam.camId); store.set('zk-quality', cam.quality);
+  setTimeout(tellState, 800);                    // Licht-Fähigkeit steht oft erst etwas später fest
+}
+function fillCams(sel, cams, current) {
+  const key = JSON.stringify(cams);
+  if (sel.dataset.key !== key) { sel.dataset.key = key; sel.replaceChildren(...cams.map(c => new Option(c.name, c.id))); }
+  sel.value = current;
 }
 const torchAvailable = () => !!(cam.video && cam.video.getCapabilities && cam.video.getCapabilities().torch);
 
@@ -269,7 +327,8 @@ async function updateMic() {
 function tell(p, o) { if (p.dc.readyState === 'open') p.dc.send(JSON.stringify(o)); }
 function tellState() {
   camStatus();
-  for (const p of cam.peers.values()) tell(p, { t: 'state', torch: cam.torch, torchOk: torchAvailable(), motion: cam.motion, micOk: cam.micAllowed, listen: p.listen });
+  fillCams($('camPick'), cam.cams, cam.camId);
+  for (const p of cam.peers.values()) tell(p, { t: 'state', cams: cam.cams, camId: cam.camId, quality: cam.quality, error: cam.error || '', torch: cam.torch, torchOk: torchAvailable(), motion: cam.motion, micOk: cam.micAllowed, listen: p.listen });
 }
 function camStatus() {
   const n = [...cam.peers.values()].filter(p => p.pc.connectionState === 'connected').length;
@@ -301,6 +360,7 @@ async function camMessage(src, m) {
     pc.onconnectionstatechange = () => {
       camStatus();
       clearTimeout(p.timer);
+      if (pc.connectionState === 'connected') tune(p);
       if (pc.connectionState === 'failed') dropPeer(src, p);
       else if (pc.connectionState !== 'connected') p.timer = setTimeout(() => dropPeer(src, p), 15000);
     };
@@ -324,12 +384,8 @@ function command(p, m) {
       await cam.video.applyConstraints({ advanced: [{ torch: !!m.on }] });
       cam.torch = !!m.on; resetMotion();
     }
-    if (m.t === 'flip') {
-      const before = cam.facing;
-      cam.facing = before === 'environment' ? 'user' : 'environment';
-      try { await openVideo(); } catch { cam.facing = before; await openVideo(); }
-      setTimeout(tellState, 800);              // Licht-Fähigkeit steht oft erst etwas später fest
-    }
+    if (m.t === 'camera' && cam.cams.some(c => c.id === m.id)) await changeVideo(m.id, cam.quality);
+    if (m.t === 'quality' && Object.hasOwn(QUALITY, m.q)) await changeVideo(cam.camId, m.q);
     tellState();
   });
 }
@@ -382,8 +438,13 @@ async function startCam(mic) {
       try { (await navigator.mediaDevices.getUserMedia({ audio: MIC })).getTracks().forEach(t => t.stop()); cam.micAllowed = true; }
       catch { cam.micAllowed = false; }
     }
-    await openVideo();
+    if (Object.hasOwn(QUALITY, store.get('zk-quality') || '')) cam.quality = store.get('zk-quality');
+    cam.camId = store.get('zk-camera');
+    try { await openVideo(); }
+    catch (e) { if (!cam.camId || e.name === 'NotAllowedError') throw e; cam.camId = null; await openVideo(); }
+    await listCams();
     show('cam');
+    tellState();
     store.set('zk-running', mic ? 'mic' : 'video');
     const saved = store.get('zk-cam-code');
     await connectCam(saved && validCode(saved) ? saved : makeCode());
@@ -399,6 +460,7 @@ async function startCam(mic) {
 }
 
 $('startCam').onclick = () => startCam($('allowMic').checked);
+$('camPick').onchange = e => { const id = e.target.value; job(async () => { await changeVideo(id, cam.quality); tellState(); if (cam.error) alert(cam.error); }); };
 $('stopCam').onclick = () => { store.set('zk-running', null); location.reload(); };
 $('newCode').onclick = () => { if (confirm('Neuen Code erzeugen? Der alte gilt dann nicht mehr.')) connectCam(makeCode()); };
 $('share').onclick = async () => {
@@ -417,18 +479,19 @@ setInterval(() => {                             // Text wandert, damit sich nich
 
 // ---------- Zuschauer ----------
 const view = { link: null, listen: false, state: {}, attempts: 0 };
-const BUTTONS = ['bAudio', 'bPhoto', 'bFlip', 'bTorch', 'bMotion'];
+const BUTTONS = ['bAudio', 'bPhoto', 'sCam', 'sQual', 'bTorch', 'bMotion'];
 
 function viewButtons() {
   const on = !!(view.link && view.link.dc && view.link.dc.readyState === 'open'), s = view.state;
   BUTTONS.forEach(b => { $(b).disabled = !on; });
   if (on && !s.micOk) $('bAudio').disabled = true;
   if (on && !s.torchOk) $('bTorch').disabled = true;
+  if (on && s.cams) { fillCams($('sCam'), s.cams, s.camId); $('sQual').value = s.quality; }
   const press = (id, v, yes, no) => { $(id).setAttribute('aria-pressed', String(!!v)); $(id).textContent = v ? yes : no; };
   press('bAudio', on && s.listen, 'Ton aus', 'Ton an');
   press('bTorch', on && s.torch, 'Licht aus', 'Licht an');
   press('bMotion', on && s.motion, 'Bewegung: an', 'Bewegung: aus');
-  $('viewHint').textContent = on && !s.micOk ? 'Mithören ist am Kamera-Handy nicht erlaubt. Dort beim Starten den Haken setzen.' : '';
+  $('viewHint').textContent = on && s.error ? s.error : on && !s.micOk ? 'Mithören ist am Kamera-Handy nicht erlaubt. Dort beim Starten den Haken setzen.' : '';
 }
 function viewSend(o) { const l = view.link; if (l && l.dc && l.dc.readyState === 'open') l.dc.send(JSON.stringify(o)); }
 function showLog(log) {
@@ -511,7 +574,12 @@ $('bAudio').onclick = () => {
   $('viewVideo').play().catch(() => {});
   viewSend({ t: 'listen', on: view.listen });
 };
-$('bFlip').onclick = () => viewSend({ t: 'flip' });
+$('sCam').onchange = e => viewSend({ t: 'camera', id: e.target.value });
+$('sQual').onchange = e => viewSend({ t: 'quality', q: e.target.value });
+setInterval(() => {                             // zeigt, welche Auflösung wirklich ankommt
+  const v = $('viewVideo');
+  if (view.link && view.link.pc.connectionState === 'connected') $('viewStatus').textContent = v.videoWidth ? `Live, ${v.videoWidth} × ${v.videoHeight}` : 'Live';
+}, 1000);
 $('bTorch').onclick = () => viewSend({ t: 'torch', on: !view.state.torch });
 $('bMotion').onclick = () => viewSend({ t: 'motion', on: !view.state.motion });
 $('bPhoto').onclick = () => {
