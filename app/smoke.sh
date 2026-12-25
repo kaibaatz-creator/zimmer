@@ -1,0 +1,54 @@
+#!/bin/bash
+# Testet die App auf einem simulierten Handy: Aufnahme bei ausgeschaltetem Bildschirm, Ton nur mit Hinweis.
+PKG=de.zimmerkamera; DIR=/sdcard/Android/data/$PKG/files/Movies; mkdir -p test-out; FAIL=0
+ok() { echo "::notice::OK: $1"; }
+bad() { echo "::error::FEHLER: $1"; FAIL=1; }
+start() { # $1 = mit Ton
+  adb shell am force-stop $PKG
+  adb shell "rm -f $DIR/*"
+  cat > zk.xml <<X
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map><boolean name="running" value="true" /><int name="clipSec" value="12" /><string name="plans">[{&quot;days&quot;:127,&quot;from&quot;:0,&quot;to&quot;:1440,&quot;sound&quot;:$1,&quot;always&quot;:true}]</string></map>
+X
+  adb push zk.xml /data/local/tmp/zk.xml > /dev/null; adb shell chmod 644 /data/local/tmp/zk.xml
+  adb shell "run-as $PKG mkdir -p shared_prefs; run-as $PKG cp /data/local/tmp/zk.xml shared_prefs/zk.xml"
+  adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard; sleep 1
+  adb shell am start -W -n $PKG/.MainActivity > /dev/null; sleep 6
+}
+mics() { adb shell dumpsys media.audio_flinger | grep -c "$PKG" ; }
+adb install -r app/app/build/outputs/apk/debug/app-debug.apk || { bad "Installation"; exit 1; }
+adb shell pm grant $PKG android.permission.CAMERA; adb shell pm grant $PKG android.permission.RECORD_AUDIO
+adb logcat -c
+
+echo "--- 1: ohne Ton, Bildschirm aus"
+start false
+adb exec-out screencap -p > test-out/1-app.png
+adb shell input keyevent KEYCODE_SLEEP; sleep 2; adb shell "rm -f $DIR/*.mp4"; sleep 32
+adb shell dumpsys power | grep -q "mWakefulness=Awake" && bad "Bildschirm ist ohne Ton angegangen" || ok "Bildschirm bleibt ohne Ton aus"
+N=$(adb shell "ls $DIR" | grep -c "[0-9]\.mp4"); [ "$N" -ge 1 ] && ok "$N Videos bei ausgeschaltetem Bildschirm" || bad "kein Video bei ausgeschaltetem Bildschirm"
+adb shell "ls $DIR" | grep -q _Ton && bad "Ton ohne Auftrag aufgenommen" || ok "kein Ton ohne Auftrag"
+F=$(adb shell "ls $DIR" | tr -d '\r' | grep "\.mp4" | tail -1); [ -n "$F" ] && adb pull "$DIR/$F" test-out/ohne-ton.mp4 > /dev/null
+
+echo "--- 2: mit Ton, aber Hinweis nicht erlaubt"
+adb shell appops set $PKG SYSTEM_ALERT_WINDOW deny
+start true; adb shell input keyevent KEYCODE_SLEEP; sleep 26
+adb shell "ls $DIR" | grep -q _Ton && bad "Ton ohne sichtbaren Hinweis" || ok "ohne Hinweis kein Ton"
+
+echo "--- 3: mit Ton und Hinweis"
+adb shell appops set $PKG SYSTEM_ALERT_WINDOW allow
+start true; adb shell input keyevent KEYCODE_SLEEP; sleep 45
+adb shell dumpsys activity activities | grep -E "mResumedActivity|ResumedActivity" | grep -q HintActivity && ok "Hinweis ist sichtbar" || bad "Hinweis nicht sichtbar"
+adb exec-out screencap -p > test-out/3-hinweis.png
+adb shell "ls $DIR" | grep -q _Ton && ok "Video mit Ton" || bad "kein Video mit Ton"
+F=$(adb shell "ls $DIR" | tr -d '\r' | grep "_Ton\.mp4" | tail -1); [ -n "$F" ] && adb pull "$DIR/$F" test-out/mit-ton.mp4 > /dev/null
+
+for f in ohne-ton mit-ton; do
+  [ -f test-out/$f.mp4 ] || continue
+  I=$(ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of csv=p=0 test-out/$f.mp4 | tr '\n' ' ')
+  ffmpeg -v error -i test-out/$f.mp4 -f null - 2> err.txt; [ -s err.txt ] && bad "$f.mp4 fehlerhaft: $(head -1 err.txt)" || ok "$f.mp4: $I"
+  ffmpeg -v error -y -ss 3 -i test-out/$f.mp4 -frames:v 1 test-out/$f.png
+done
+adb logcat -d > test-out/log.txt
+grep -q "FATAL EXCEPTION\|Fatal signal" test-out/log.txt && { bad "Absturz"; grep -A6 "FATAL EXCEPTION\|Fatal signal" test-out/log.txt | cut -c1-250 | head -7 | sed 's/^/::error::/'; }
+[ $FAIL = 0 ] || grep -E " ZK +:| ZK:" test-out/log.txt | cut -c1-200 | sort -u -k6 | head -6 | sed 's/^/::warning::/'
+exit $FAIL

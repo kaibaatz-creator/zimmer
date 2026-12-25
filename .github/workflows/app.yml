@@ -1,0 +1,61 @@
+name: App bauen
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/app.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bauen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - uses: actions/cache@v4          # gleicher Schlüssel, damit Updates über die alte App passen
+        with: { path: ~/.android/debug.keystore, key: signatur-v1 }
+      - name: Bauen und Logik prüfen
+        run: |
+          cd app
+          gradle --no-daemon testDebugUnitTest assembleDebug > ../build.log 2>&1 || {
+            grep -E "^e: |FAILED|error:|What went wrong|Could not|AssertionError|LogicTest" ../build.log | head -9 | sed 's/^/::error::/'
+            tail -60 ../build.log; exit 1; }
+      - run: cp app/app/build/outputs/apk/debug/app-debug.apk zimmerkamera.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: zimmerkamera.apk }
+  testen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: cd app && ABIS=x86_64 gradle --no-daemon -q assembleDebug
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          sudo apt-get install -y -q ffmpeg > /dev/null
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front emulated
+          script: bash app/smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: test, path: test-out }
+  veroeffentlichen:
+    needs: [bauen, testen]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: apk }
+      - run: gh release create "app-${{ github.run_number }}" zimmerkamera.apk --repo "${{ github.repository }}" --title "Zimmerkamera App ${{ github.run_number }}" --notes "Android-App für das Kamera-Handy." --latest
+        env: { GH_TOKEN: "${{ github.token }}" }
