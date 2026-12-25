@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: mediastream:; connect-src wss://broker.hivemq.com:8884 wss://broker.emqx.io:8084; base-uri 'none'; form-action 'none'">
+<title>Zimmerkamera</title>
+<style>
+  :root { color-scheme: dark; --bg:#11161a; --card:#1c242a; --line:#35424b; --text:#eef3f5; --dim:#a3b1ba; --acc:#6fd3b5; --warn:#ffb454; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin:0; background:var(--bg); color:var(--text); font:17px/1.5 system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 16px 16px 40px; }
+  h1 { font-size: 1.5rem; margin: 8px 0 12px; }
+  h2 { font-size: 1.1rem; margin: 0 0 8px; }
+  p { margin: 0 0 12px; }
+  .dim { color: var(--dim); font-size: .92rem; }
+  .card { background: var(--card); border-radius: 12px; padding: 16px; margin: 0 0 16px; }
+  button { font: inherit; font-weight: 600; min-height: 48px; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); background: #27323a; color: var(--text); cursor: pointer; }
+  button.main { background: var(--acc); color: #0c211b; border-color: var(--acc); width: 100%; }
+  button[aria-pressed="true"] { background: var(--warn); color: #2b1a00; border-color: var(--warn); }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--acc); outline-offset: 2px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
+  input[type=text] { width: 100%; font: 1.15rem ui-monospace, monospace; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: #0c1013; color: var(--text); margin-bottom: 12px; text-transform: uppercase; }
+  label.check { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 16px; }
+  label.check input { width: 22px; height: 22px; margin-top: 2px; flex: none; }
+  video { display: block; width: 100%; max-height: 62vh; background: #000; border-radius: 12px; object-fit: contain; }
+  .code { font: 700 1.5rem ui-monospace, monospace; letter-spacing: .05em; overflow-wrap: anywhere; margin: 4px 0 12px; }
+  .status { margin: 12px 0; font-weight: 600; }
+  .error { color: #ff9d8f; }
+  #audioBanner { position: fixed; z-index: 100; top: 0; left: 0; right: 0; padding: 14px; text-align: center; font-weight: 700; background: var(--warn); color: #2b1a00; }
+  #dark { position: fixed; inset: 0; z-index: 50; background: #000; color: #666; }
+  #dark span { position: absolute; left: 10%; top: 40%; }
+  ul { margin: 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<div id="audioBanner" role="status" hidden>Ton wird übertragen</div>
+
+<main>
+  <section id="home">
+    <h1>Zimmerkamera</h1>
+    <div class="card">
+      <h2>Dieses Handy ist die Kamera</h2>
+      <p class="dim">Für das alte Handy, das im Zimmer steht.</p>
+      <label class="check"><input type="checkbox" id="allowMic"> <span>Mithören erlauben. Ton läuft nur, wenn du ihn am anderen Handy einschaltest.</span></label>
+      <button class="main" id="startCam">Kamera starten</button>
+    </div>
+    <div class="card">
+      <h2>Dieses Handy schaut zu</h2>
+      <label for="codeIn" class="dim">Code vom Kamera-Handy</label>
+      <input type="text" id="codeIn" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX">
+      <button class="main" id="startView">Verbinden</button>
+    </div>
+    <p id="homeErr" class="error" role="alert"></p>
+  </section>
+
+  <section id="cam" hidden>
+    <h1>Kamera läuft</h1>
+    <video id="camVideo" muted playsinline autoplay></video>
+    <p class="status" id="camStatus" role="status">Startet …</p>
+    <div class="card">
+      <h2>Code für das andere Handy</h2>
+      <div class="code" id="codeOut"></div>
+      <div class="grid">
+        <button id="share">Link teilen</button>
+        <button id="newCode">Neuer Code</button>
+      </div>
+      <p class="dim">Wer Code oder Link hat, kann zuschauen. Gib beides nicht weiter. Ein neuer Code sperrt alle bisherigen Zuschauer aus.</p>
+    </div>
+    <div class="grid">
+      <button id="darken">Bildschirm abdunkeln</button>
+      <button id="stopCam">Kamera beenden</button>
+    </div>
+    <p class="dim">Diese Seite offen lassen, Handy am Ladegerät und nicht sperren.</p>
+  </section>
+
+  <section id="view" hidden>
+    <video id="viewVideo" muted playsinline autoplay></video>
+    <p class="status" id="viewStatus" role="status">Verbinde …</p>
+    <div class="grid">
+      <button id="bAudio" aria-pressed="false" disabled>Ton an</button>
+      <button id="bPhoto" disabled>Foto speichern</button>
+      <button id="bFlip" disabled>Kamera wechseln</button>
+      <button id="bTorch" aria-pressed="false" disabled>Licht an</button>
+      <button id="bMotion" aria-pressed="false" disabled>Bewegung melden</button>
+      <button id="bLeave">Trennen</button>
+    </div>
+    <p class="dim" id="viewHint"></p>
+    <div class="card">
+      <h2>Bewegungen</h2>
+      <p class="dim" id="noMotion">Noch keine Bewegung gemeldet.</p>
+      <ul id="motionList"></ul>
+    </div>
+  </section>
+</main>
+<div id="dark" hidden><span>Kamera läuft. Zum Aufwecken tippen.</span></div>
+
+<script>
+'use strict';
+// Einstellungen. Einen eigenen TURN-Server kann man in ICE ergänzen:
+// { urls:'turn:…', username:'…', credential:'…' }
+const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+const SIGNAL = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];   // offene Vermittlungsserver
+const MOTION_SHARE = 0.03;     // Anteil veränderter Bildpunkte, ab dem Bewegung gilt
+const MOTION_PAUSE = 10000;    // höchstens eine Meldung pro 10 Sekunden
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} }
+};
+const show = id => ['home', 'cam', 'view'].forEach(s => { $(s).hidden = s !== id; });
+
+// ---------- Code und Verschlüsselung ----------
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // 32 Zeichen, ohne I, O, 0, 1
+const randomHex = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, '0')).join('');
+const makeCode = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => ALPHABET[b & 31]).join('');
+const cleanCode = s => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+const prettyCode = c => c.match(/.{4}/g).join('-');
+const validCode = c => c.length === 12 && [...c].every(x => ALPHABET.includes(x));
+const enc = new TextEncoder(), dec = new TextDecoder();
+const toB64 = u8 => btoa(String.fromCharCode(...u8));
+const fromB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+async function secrets(code) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('zimmerkamera-v1'), iterations: 200000 }, base, 512));
+  const camId = 'zk' + [...bits.slice(0, 16)].map(b => b.toString(16).padStart(2, '0')).join('');
+  const key = await crypto.subtle.importKey('raw', bits.slice(32, 64), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  return { camId, key };
+}
+
+// ---------- Vermittlung: der Dienst sieht nur verschlüsselte Nachrichten ----------
+class Broker {                                  // kleiner MQTT-Client: anmelden, abonnieren, senden
+  constructor(url, topic, onData, onState) {
+    Object.assign(this, { url, topic, onData, onState, delay: 1000, closed: false, ready: false });
+    this.open();
+  }
+  open() {
+    const ws = this.ws = new WebSocket(this.url, 'mqtt');
+    ws.binaryType = 'arraybuffer';
+    this.buf = new Uint8Array(0);
+    this.lastSeen = Date.now();
+    ws.onopen = () => {
+      this.packet(0x10, [...str('MQTT'), 4, 2, 0, 30, ...str('zk' + randomHex(9))]);
+      this.beat = setInterval(() => {
+        if (Date.now() - this.lastSeen > 45000) ws.close(); else this.packet(0xC0, []);
+      }, 15000);
+    };
+    ws.onmessage = e => { this.lastSeen = Date.now(); this.feed(new Uint8Array(e.data)); };
+    ws.onclose = () => {
+      clearInterval(this.beat);
+      this.ready = false;
+      if (this.closed) return;
+      this.onState();
+      this.timer = setTimeout(() => this.open(), this.delay);
+      this.delay = Math.min(this.delay * 2, 30000);
+    };
+  }
+  packet(type, body) {
+    if (this.ws.readyState !== 1) return;
+    const head = [type]; let n = body.length;
+    do { let x = n % 128; n = Math.floor(n / 128); head.push(n ? x | 128 : x); } while (n);
+    const all = new Uint8Array(head.length + body.length); all.set(head); all.set(body, head.length);
+    this.ws.send(all);
+  }
+  feed(chunk) {
+    const b = new Uint8Array(this.buf.length + chunk.length); b.set(this.buf); b.set(chunk, this.buf.length);
+    let pos = 0;
+    while (pos + 2 <= b.length) {
+      let len = 0, mul = 1, i = pos + 1, done = false;
+      while (i < b.length) { const x = b[i++]; len += (x & 127) * mul; mul *= 128; if (!(x & 128)) { done = true; break; } }
+      if (len > 200000) { this.ws.close(); return; }
+      if (!done || i + len > b.length) break;
+      this.handle(b[pos], b.slice(i, i + len));
+      pos = i + len;
+    }
+    this.buf = b.slice(pos);
+  }
+  handle(head, body) {
+    const type = head >> 4;
+    if (type === 2) { if (body[1] === 0) this.packet(0x82, [0, 1, ...str(this.topic), 0]); else this.ws.close(); }
+    if (type === 9) { this.ready = true; this.delay = 1000; this.onState(); }
+    if (type === 3) { const n = body[0] * 256 + body[1]; this.onData(dec.decode(body.slice(2 + n + ((head >> 1) & 3 ? 2 : 0)))); }
+  }
+  publish(topic, text) { if (this.ready) this.packet(0x30, [...str(topic), ...enc.encode(text)]); }
+  close() { this.closed = true; clearInterval(this.beat); clearTimeout(this.timer); this.ws.close(); }
+}
+const str = s => { const u = enc.encode(s); return [u.length >> 8, u.length & 255, ...u]; };
+const topicOf = id => 'zimmerkamera/v1/' + id;
+
+class Signal {
+  constructor(id, key, onMessage, onState) {
+    Object.assign(this, { id, key, onMessage, chain: Promise.resolve(), seen: new Set(), online: false, closed: false });
+    this.brokers = SIGNAL.map(u => new Broker(u, topicOf(id),
+      raw => { this.chain = this.chain.then(() => this.receive(raw)).catch(e => console.warn('Nachricht verworfen:', e.name, e.message)); },
+      () => { const on = this.brokers.some(b => b.ready); if (on !== this.online && !this.closed) { this.online = on; onState(on); } }));
+  }
+  async receive(raw) {
+    if (this.closed) return;
+    const m = JSON.parse(raw);
+    if (typeof m.src !== 'string' || typeof m.data !== 'string' || this.seen.has(m.data)) return;   // kommt über beide Server
+    const data = fromB64(m.data);
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: data.slice(0, 12), additionalData: enc.encode(m.src + '>' + this.id) }, this.key, data.slice(12));
+    this.seen.add(m.data);
+    if (this.seen.size > 500) this.seen.delete(this.seen.values().next().value);
+    await this.onMessage(m.src, JSON.parse(dec.decode(plain)));
+  }
+  async send(dst, obj) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const c = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: enc.encode(this.id + '>' + dst) }, this.key, enc.encode(JSON.stringify(obj))));
+    const all = new Uint8Array(12 + c.length); all.set(iv); all.set(c, 12);
+    const text = JSON.stringify({ src: this.id, data: toB64(all) });
+    this.brokers.forEach(b => b.publish(topicOf(dst), text));
+  }
+  close() { this.closed = true; this.brokers.forEach(b => b.close()); }
+}
+
+async function addIce(link, candidate) {
+  if (link.pc.remoteDescription) await link.pc.addIceCandidate(candidate);
+  else link.waiting.push(candidate);
+}
+async function setRemote(link, sdp) {
+  await link.pc.setRemoteDescription(sdp);
+  for (const c of link.waiting.splice(0)) await link.pc.addIceCandidate(c);
+}
+
+// ---------- Kamera ----------
+const cam = { peers: new Map(), video: null, mic: null, micAllowed: false, facing: 'environment', torch: false, motion: true, log: [], online: false, jobs: Promise.resolve() };
+const job = fn => (cam.jobs = cam.jobs.then(fn).catch(e => console.warn('Befehl fehlgeschlagen:', e.name, e.message)));
+const MIC = { echoCancellation: false, noiseSuppression: false, autoGainControl: true };
+
+async function openVideo() {
+  if (cam.video) cam.video.stop();
+  const s = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: cam.facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 20, max: 30 } } });
+  cam.video = s.getVideoTracks()[0];
+  cam.torch = false;
+  cam.video.onended = () => { $('camStatus').textContent = 'Kamerabild unterbrochen. Bitte Seite neu laden.'; };
+  $('camVideo').srcObject = new MediaStream([cam.video]);
+  $('camVideo').play().catch(() => {});
+  resetMotion();
+  for (const p of cam.peers.values()) await p.vSender.replaceTrack(cam.video);
+}
+const torchAvailable = () => !!(cam.video && cam.video.getCapabilities && cam.video.getCapabilities().torch);
+
+async function updateMic() {
+  const wanted = cam.micAllowed && [...cam.peers.values()].some(p => p.listen);
+  $('audioBanner').hidden = !wanted;            // Hinweis steht, bevor Ton fließt
+  if (wanted && !cam.mic) {
+    try { cam.mic = (await navigator.mediaDevices.getUserMedia({ audio: MIC })).getAudioTracks()[0]; }
+    catch (e) {
+      cam.peers.forEach(p => { p.listen = false; });
+      cam.micAllowed = false;
+      $('audioBanner').hidden = true;
+    }
+  }
+  for (const p of cam.peers.values()) await p.aSender.replaceTrack(p.listen ? cam.mic : null);
+  if (!wanted && cam.mic) { cam.mic.stop(); cam.mic = null; }
+}
+
+function tell(p, o) { if (p.dc.readyState === 'open') p.dc.send(JSON.stringify(o)); }
+function tellState() {
+  camStatus();
+  for (const p of cam.peers.values()) tell(p, { t: 'state', torch: cam.torch, torchOk: torchAvailable(), motion: cam.motion, micOk: cam.micAllowed, listen: p.listen });
+}
+function camStatus() {
+  const n = [...cam.peers.values()].filter(p => p.pc.connectionState === 'connected').length;
+  $('camStatus').textContent = n ? `${n} Zuschauer verbunden` : cam.online ? 'Bereit. Niemand schaut zu.' : 'Keine Internetverbindung, versuche es weiter …';
+}
+function dropPeer(id, only) {
+  const p = cam.peers.get(id);
+  if (!p || (only && p !== only)) return;
+  cam.peers.delete(id);
+  clearTimeout(p.timer);
+  p.pc.close();
+  camStatus();
+  job(updateMic);
+}
+
+async function camMessage(src, m) {
+  if (m.k === 'hello') {
+    dropPeer(src);
+    if (cam.peers.size >= 4) return;
+    const pc = new RTCPeerConnection({ iceServers: ICE });
+    const p = { pc, s: m.s, waiting: [], listen: false };
+    p.vSender = pc.addTransceiver(cam.video, { direction: 'sendonly' }).sender;
+    p.aSender = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
+    p.dc = pc.createDataChannel('steuerung');
+    p.dc.onopen = () => { tellState(); tell(p, { t: 'log', log: cam.log }); };
+    p.dc.onmessage = e => { try { command(p, JSON.parse(e.data)); } catch {} };
+    p.dc.onclose = () => dropPeer(src, p);
+    pc.onicecandidate = e => { if (e.candidate) cam.signal.send(src, { k: 'ice', s: p.s, c: e.candidate }); };
+    pc.onconnectionstatechange = () => {
+      camStatus();
+      clearTimeout(p.timer);
+      if (pc.connectionState === 'failed') dropPeer(src, p);
+      else if (pc.connectionState !== 'connected') p.timer = setTimeout(() => dropPeer(src, p), 15000);
+    };
+    p.timer = setTimeout(() => dropPeer(src, p), 30000);
+    cam.peers.set(src, p);
+    await pc.setLocalDescription(await pc.createOffer());
+    await cam.signal.send(src, { k: 'offer', s: p.s, sdp: pc.localDescription });
+    return;
+  }
+  const p = cam.peers.get(src);
+  if (!p || p.s !== m.s) return;
+  if (m.k === 'answer') await setRemote(p, m.sdp);
+  if (m.k === 'ice') await addIce(p, m.c);
+}
+
+function command(p, m) {
+  job(async () => {
+    if (m.t === 'listen') { p.listen = !!m.on && cam.micAllowed; await updateMic(); }
+    if (m.t === 'motion') { cam.motion = !!m.on; resetMotion(); }
+    if (m.t === 'torch' && torchAvailable()) {
+      await cam.video.applyConstraints({ advanced: [{ torch: !!m.on }] });
+      cam.torch = !!m.on; resetMotion();
+    }
+    if (m.t === 'flip') {
+      const before = cam.facing;
+      cam.facing = before === 'environment' ? 'user' : 'environment';
+      try { await openVideo(); } catch { cam.facing = before; await openVideo(); }
+      setTimeout(tellState, 800);              // Licht-Fähigkeit steht oft erst etwas später fest
+    }
+    tellState();
+  });
+}
+
+// Bewegung: kleines Graubild mit dem vorherigen vergleichen, Helligkeitssprünge herausrechnen
+const mc = document.createElement('canvas'); mc.width = 64; mc.height = 48;
+const mctx = mc.getContext('2d', { willReadFrequently: true });
+let prev = null, quietUntil = 0;
+function resetMotion() { prev = null; quietUntil = Date.now() + 2500; }
+function checkMotion() {
+  const v = $('camVideo');
+  if (!cam.motion || v.readyState < 2) return;
+  mctx.drawImage(v, 0, 0, 64, 48);
+  const d = mctx.getImageData(0, 0, 64, 48).data, g = new Float32Array(3072);
+  for (let i = 0; i < g.length; i++) g[i] = d[i * 4] * .3 + d[i * 4 + 1] * .59 + d[i * 4 + 2] * .11;
+  const old = prev; prev = g;
+  if (!old || Date.now() < quietUntil) return;
+  let mean = 0; for (let i = 0; i < g.length; i++) mean += g[i] - old[i];
+  mean /= g.length;
+  let hits = 0; for (let i = 0; i < g.length; i++) if (Math.abs(g[i] - old[i] - mean) > 22) hits++;
+  if (hits / g.length > MOTION_SHARE) {
+    quietUntil = Date.now() + MOTION_PAUSE;
+    cam.log.unshift(Date.now()); cam.log.length = Math.min(cam.log.length, 30);
+    cam.peers.forEach(p => tell(p, { t: 'log', log: cam.log, fresh: true }));
+  }
+}
+
+async function wake() {
+  if ($('cam').hidden || document.visibilityState !== 'visible' || !navigator.wakeLock) return;
+  try { cam.lock = await navigator.wakeLock.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', wake);
+
+async function connectCam(code) {
+  if (cam.signal) cam.signal.close();
+  [...cam.peers.keys()].forEach(id => dropPeer(id));
+  store.set('zk-cam-code', code);
+  cam.code = code;
+  $('codeOut').textContent = prettyCode(code);
+  const { camId, key } = await secrets(code);
+  cam.signal = new Signal(camId, key, camMessage, on => { cam.online = on; camStatus(); });
+}
+
+async function startCam(mic) {
+  $('homeErr').textContent = '';
+  $('startCam').disabled = true;
+  try {
+    if (!window.isSecureContext || !navigator.mediaDevices) throw new Error('https');
+    if (mic) {                                  // nur Erlaubnis holen, Mikrofon sofort wieder aus
+      try { (await navigator.mediaDevices.getUserMedia({ audio: MIC })).getTracks().forEach(t => t.stop()); cam.micAllowed = true; }
+      catch { cam.micAllowed = false; }
+    }
+    await openVideo();
+    show('cam');
+    store.set('zk-running', mic ? 'mic' : 'video');
+    const saved = store.get('zk-cam-code');
+    await connectCam(saved && validCode(saved) ? saved : makeCode());
+    setInterval(checkMotion, 500);
+    wake();
+  } catch (e) {
+    show('home');
+    $('homeErr').textContent = e.message === 'https' ? 'Die Kamera geht nur über eine https-Adresse.'
+      : e.name === 'NotAllowedError' ? 'Bitte erlaube im Browser den Zugriff auf die Kamera und versuche es noch einmal.'
+      : 'Die Kamera ließ sich nicht öffnen. Schließe andere Kamera-Apps und versuche es noch einmal.';
+  }
+  $('startCam').disabled = false;
+}
+
+$('startCam').onclick = () => startCam($('allowMic').checked);
+$('stopCam').onclick = () => { store.set('zk-running', null); location.reload(); };
+$('newCode').onclick = () => { if (confirm('Neuen Code erzeugen? Der alte gilt dann nicht mehr.')) connectCam(makeCode()); };
+$('share').onclick = async () => {
+  const url = location.href.split('#')[0] + '#c=' + cam.code;
+  try {
+    if (navigator.share) await navigator.share({ title: 'Zimmerkamera', url });
+    else { await navigator.clipboard.writeText(url); $('share').textContent = 'Link kopiert'; setTimeout(() => { $('share').textContent = 'Link teilen'; }, 2000); }
+  } catch {}
+};
+$('darken').onclick = () => { $('dark').hidden = false; };
+$('dark').onclick = () => { $('dark').hidden = true; };
+setInterval(() => {                             // Text wandert, damit sich nichts ins Display einbrennt
+  const s = $('dark').firstElementChild;
+  s.style.left = 5 + Math.random() * 25 + '%'; s.style.top = 15 + Math.random() * 70 + '%';
+}, 30000);
+
+// ---------- Zuschauer ----------
+const view = { link: null, listen: false, state: {}, attempts: 0 };
+const BUTTONS = ['bAudio', 'bPhoto', 'bFlip', 'bTorch', 'bMotion'];
+
+function viewButtons() {
+  const on = !!(view.link && view.link.dc && view.link.dc.readyState === 'open'), s = view.state;
+  BUTTONS.forEach(b => { $(b).disabled = !on; });
+  if (on && !s.micOk) $('bAudio').disabled = true;
+  if (on && !s.torchOk) $('bTorch').disabled = true;
+  const press = (id, v, yes, no) => { $(id).setAttribute('aria-pressed', String(!!v)); $(id).textContent = v ? yes : no; };
+  press('bAudio', on && s.listen, 'Ton aus', 'Ton an');
+  press('bTorch', on && s.torch, 'Licht aus', 'Licht an');
+  press('bMotion', on && s.motion, 'Bewegung: an', 'Bewegung: aus');
+  $('viewHint').textContent = on && !s.micOk ? 'Mithören ist am Kamera-Handy nicht erlaubt. Dort beim Starten den Haken setzen.' : '';
+}
+function viewSend(o) { const l = view.link; if (l && l.dc && l.dc.readyState === 'open') l.dc.send(JSON.stringify(o)); }
+function showLog(log) {
+  $('noMotion').hidden = log.length > 0;
+  $('motionList').replaceChildren(...log.map(t => {
+    const li = document.createElement('li');
+    li.textContent = new Date(t).toLocaleString('de-DE', { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return li;
+  }));
+}
+
+function hello() {
+  clearTimeout(view.timer);
+  if (view.link) { view.link.dead = true; view.link.pc.close(); }
+  view.state = {};
+  const pc = new RTCPeerConnection({ iceServers: ICE });
+  const link = view.link = { pc, s: randomHex(8), waiting: [], dc: null };
+  const stream = new MediaStream();
+  $('viewVideo').srcObject = stream;
+  pc.ontrack = e => { stream.addTrack(e.track); $('viewVideo').play().catch(() => {}); };
+  pc.onicecandidate = e => { if (e.candidate) view.signal.send(view.camId, { k: 'ice', s: link.s, c: e.candidate }); };
+  pc.ondatachannel = e => {
+    link.dc = e.channel;
+    link.dc.onopen = () => { if (view.listen) viewSend({ t: 'listen', on: true }); viewButtons(); };
+    link.dc.onmessage = ev => {
+      const m = JSON.parse(ev.data);
+      if (m.t === 'state') { view.state = m; viewButtons(); }
+      if (m.t === 'log') { showLog(m.log); if (m.fresh && navigator.vibrate) navigator.vibrate(200); }
+    };
+    link.dc.onclose = () => { if (!link.dead) retry('Verbindung verloren, versuche es erneut …', 2000); };
+  };
+  pc.onconnectionstatechange = () => {
+    if (link.dead) return;
+    if (pc.connectionState === 'connected') { view.attempts = 0; clearTimeout(view.timer); $('viewStatus').textContent = 'Live'; }
+    if (pc.connectionState === 'failed') retry(link.offered ? 'Direkte Verbindung klappt in diesem Netz nicht. Versuche es erneut …' : 'Verbindung verloren, versuche es erneut …', 3000);
+    if (pc.connectionState === 'disconnected') retry('Verbindung wackelt …', 8000);
+  };
+  viewButtons();
+  view.attempts++;
+  $('viewStatus').textContent = view.attempts > 1 ? 'Kamera antwortet noch nicht. Läuft sie, und stimmt der Code?' : 'Verbinde …';
+  view.signal.send(view.camId, { k: 'hello', s: link.s });
+  view.timer = setTimeout(hello, 15000);
+}
+function retry(text, ms) {
+  $('viewStatus').textContent = text; viewButtons();
+  clearTimeout(view.timer); view.timer = setTimeout(hello, ms);
+}
+async function viewMessage(src, m) {
+  const l = view.link;
+  if (src !== view.camId || !l || m.s !== l.s) return;
+  if (m.k === 'offer') {
+    l.offered = true;
+    await setRemote(l, m.sdp);
+    await l.pc.setLocalDescription(await l.pc.createAnswer());
+    await view.signal.send(src, { k: 'answer', s: l.s, sdp: l.pc.localDescription });
+  }
+  if (m.k === 'ice') await addIce(l, m.c);
+}
+async function startView(code) {
+  $('homeErr').textContent = '';
+  if (!validCode(code)) { $('homeErr').textContent = 'Der Code hat 12 Zeichen, zum Beispiel ABCD-EFGH-JKLM. Bitte prüfe ihn.'; return; }
+  if (!window.isSecureContext) { $('homeErr').textContent = 'Das geht nur über eine https-Adresse.'; return; }
+  store.set('zk-view-code', code);
+  show('view');
+  const { camId, key } = await secrets(code);
+  view.camId = camId;
+  view.signal = new Signal('v' + randomHex(12), key, viewMessage, on => {
+    const live = view.link && view.link.pc.connectionState === 'connected';
+    if (on && !live) hello();
+    if (!on && !live) $('viewStatus').textContent = 'Keine Internetverbindung, versuche es weiter …';
+  });
+}
+
+$('startView').onclick = () => startView(cleanCode($('codeIn').value));
+$('codeIn').onkeydown = e => { if (e.key === 'Enter') $('startView').click(); };
+$('bLeave').onclick = () => location.reload();
+$('bAudio').onclick = () => {
+  view.listen = !view.state.listen;
+  $('viewVideo').muted = !view.listen;
+  $('viewVideo').play().catch(() => {});
+  viewSend({ t: 'listen', on: view.listen });
+};
+$('bFlip').onclick = () => viewSend({ t: 'flip' });
+$('bTorch').onclick = () => viewSend({ t: 'torch', on: !view.state.torch });
+$('bMotion').onclick = () => viewSend({ t: 'motion', on: !view.state.motion });
+$('bPhoto').onclick = () => {
+  const v = $('viewVideo');
+  if (!v.videoWidth) return;
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  c.toBlob(b => {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(b);
+    a.download = 'kamera-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.jpg';
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }, 'image/jpeg', .92);
+};
+
+// ---------- Start ----------
+const linkCode = new URLSearchParams(location.hash.slice(1)).get('c');
+if (linkCode) {
+  history.replaceState(null, '', location.pathname + location.search);   // Code nicht in der Adresszeile lassen
+  $('codeIn').value = linkCode;
+  startView(cleanCode(linkCode));
+} else {
+  const saved = store.get('zk-view-code');
+  if (saved && validCode(saved)) $('codeIn').value = prettyCode(saved);
+  const running = store.get('zk-running');
+  if (running) { $('allowMic').checked = running === 'mic'; startCam(running === 'mic'); }
+}
+</script>
+</body>
+</html>
