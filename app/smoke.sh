@@ -3,19 +3,19 @@
 PKG=de.zimmerkamera; DIR=/sdcard/Android/data/$PKG/files/Movies; mkdir -p test-out; FAIL=0
 ok() { echo "::notice::OK: $1"; }
 bad() { echo "::error::FEHLER: $1"; FAIL=1; }
+PLAN='[{&quot;days&quot;:127,&quot;from&quot;:0,&quot;to&quot;:1440,&quot;sound&quot;:SOUND,&quot;always&quot;:true}]'
 start() { # $1 = mit Ton
   adb shell am force-stop $PKG
   adb shell "rm -f $DIR/*"
   cat > zk.xml <<X
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
-<map><boolean name="running" value="true" /><int name="clipSec" value="12" /><string name="plans">[{&quot;days&quot;:127,&quot;from&quot;:0,&quot;to&quot;:1440,&quot;sound&quot;:$1,&quot;always&quot;:true}]</string></map>
+<map><boolean name="running" value="true" /><int name="clipSec" value="12" /><string name="code">TESTTESTTEST</string><string name="plans">${PLAN/SOUND/$1}</string></map>
 X
   adb push zk.xml /data/local/tmp/zk.xml > /dev/null; adb shell chmod 644 /data/local/tmp/zk.xml
   adb shell "run-as $PKG mkdir -p shared_prefs; run-as $PKG cp /data/local/tmp/zk.xml shared_prefs/zk.xml"
   adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard; sleep 1
   adb shell am start -W -n $PKG/.MainActivity > /dev/null; sleep 6
 }
-mics() { adb shell dumpsys media.audio_flinger | grep -c "$PKG" ; }
 adb install -r app/app/build/outputs/apk/debug/app-debug.apk || { bad "Installation"; exit 1; }
 adb shell pm grant $PKG android.permission.CAMERA; adb shell pm grant $PKG android.permission.RECORD_AUDIO
 adb logcat -c
@@ -42,10 +42,25 @@ adb exec-out screencap -p > test-out/3-hinweis.png
 adb shell "ls $DIR" | grep -q _Ton && ok "Video mit Ton" || bad "kein Video mit Ton"
 F=$(adb shell "ls $DIR" | tr -d '\r' | grep "_Ton\.mp4" | tail -1); [ -n "$F" ] && adb pull "$DIR/$F" test-out/mit-ton.mp4 > /dev/null
 
+echo "--- 4: Zuschauen über die Webseite, Handy gesperrt, keine Aufnahmezeit"
+PLAN='[]'; start false; adb shell input keyevent KEYCODE_SLEEP
+python3 -m http.server 8123 > /dev/null 2>&1 & WEB=$!
+node app/viewer-test.js & VT=$!
+for i in $(seq 1 120); do [ -f test-out/hinweis-pruefen ] && break; kill -0 $VT 2>/dev/null || break; sleep 1; done
+if [ -f test-out/hinweis-pruefen ]; then
+  adb shell dumpsys activity activities | grep ResumedActivity | grep -q HintActivity && ok "Hinweis beim Mithören sichtbar" || bad "Mithören ohne Hinweis"
+  rm test-out/hinweis-pruefen
+fi
+wait $VT || FAIL=1
+kill $WEB
+adb shell "ls $DIR" | grep -q "\.mp4" && bad "ohne Aufnahmezeit gespeichert" || ok "ohne Aufnahmezeit wird nichts gespeichert"
+
 for f in ohne-ton mit-ton; do
   [ -f test-out/$f.mp4 ] || continue
   I=$(ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of csv=p=0 test-out/$f.mp4 | tr '\n' ' ')
-  ffmpeg -v error -i test-out/$f.mp4 -f null - 2> err.txt; [ -s err.txt ] && bad "$f.mp4 fehlerhaft: $(head -1 err.txt)" || ok "$f.mp4: $I"
+  ffmpeg -v error -i test-out/$f.mp4 -fps_mode passthrough -enc_time_base -1 -f null - 2> err.txt
+  ffprobe -v error -select_streams v -show_entries packet=dts_time -of csv=p=0 test-out/$f.mp4 | tr -d , | awk 'NR>1 && $1<=p {print "Zeitstempel nicht steigend: " p " " $1} {p=$1}' | head -3 >> err.txt
+  [ -s err.txt ] && bad "$f.mp4 fehlerhaft: $(head -1 err.txt)" || ok "$f.mp4: $I"
   ffmpeg -v error -y -ss 3 -i test-out/$f.mp4 -frames:v 1 test-out/$f.png
 done
 adb logcat -d > test-out/log.txt
