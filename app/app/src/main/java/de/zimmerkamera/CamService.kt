@@ -112,6 +112,7 @@ class CamService : Service() {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(applicationContext).createInitializationOptions())
         adm = JavaAudioDeviceModule.builder(applicationContext).setAudioSource(MediaRecorder.AudioSource.MIC)
             .setUseHardwareAcousticEchoCanceler(false).setUseHardwareNoiseSuppressor(false).createAudioDeviceModule()
+        adm.setMicrophoneMute(true)
         factory = PeerConnectionFactory.builder().setAudioDeviceModule(adm)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext)).createPeerConnectionFactory()
@@ -182,11 +183,24 @@ class CamService : Service() {
 
     private fun gate() {
         val open = micWanted && HintActivity.micHint
+        adm.setMicrophoneMute(!open)
         audioTrack.setEnabled(open)
         for (p in peers.values) {
             val on = open && p.listen
-            if (p.hasAudio != on) { p.hasAudio = on; p.audio.setTrack(if (on) audioTrack else null, false) }
+            if (p.hasAudio != on) {
+                p.hasAudio = on
+                if (!on) sendAudio(p, false)
+                p.audio.setTrack(if (on) audioTrack else null, false)
+            }
+            sendAudio(p, on)          // auch wiederholen, falls die Verbindung eben erst stand
         }
+    }
+
+    private fun sendAudio(p: Peer, on: Boolean) {
+        val x = p.audio.parameters ?: return
+        if (x.encodings.none { it.active != on }) return
+        x.encodings.forEach { it.active = on }
+        if (!p.audio.setParameters(x)) Log.w("ZK", "Ton ${if (on) "freigeben" else "sperren"} fehlgeschlagen")
     }
 
     private fun openCamera() {
@@ -296,7 +310,9 @@ class CamService : Service() {
         val p = Peer(pc, s); peer = p; peers[src] = p
         val send = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
         p.video = pc.addTransceiver(videoTrack, send).sender
-        p.audio = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, send).sender
+        // Ton startet gesperrt, erst gate() gibt ihn frei
+        p.audio = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, RtpTransceiver.RtpTransceiverInit(
+            RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("ton"), listOf(RtpParameters.Encoding(null, false, null)))).sender
         p.dc = pc.createDataChannel("steuerung", DataChannel.Init())
         p.dc.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(x: Long) {}

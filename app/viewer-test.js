@@ -1,6 +1,6 @@
 // Öffnet die Webseite als Zuschauer und prüft Livebild, Kamerawechsel und Ton.
 const p = require('puppeteer-core');
-const ok = t => console.log('::notice::OK: ' + t);
+const ok = t => { console.log('OK: ' + t); require('fs').appendFileSync('ok.txt', t + '\n'); };
 let failed = false; const bad = t => { failed = true; console.log('::error::FEHLER: ' + t); };
 (async () => {
   const b = await p.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
@@ -20,6 +20,8 @@ let failed = false; const bad = t => { failed = true; console.log('::error::FEHL
     i.state.camId === front.id && c > a && !i.state.error ? ok('Kamerawechsel') : bad('Kamerawechsel: ' + a + ' ' + c + ' ' + JSON.stringify(i));
   }
   const audio = () => s.evaluate(async () => { const x = [...(await view.link.pc.getStats()).values()].find(x => x.type === 'inbound-rtp' && x.kind === 'audio'); return x ? x.packetsReceived : 0; });
+  require('fs').writeFileSync('test-out/stumm-pruefen', '');
+  await new Promise(r => setTimeout(r, 6000));
   const before = await audio();
   await s.evaluate(() => $('bAudio').click());
   await new Promise(r => setTimeout(r, 15000));
